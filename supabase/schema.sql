@@ -5,7 +5,16 @@
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
--- Custom enums
+-- Custom enums (idempotent: drop if exists to allow re-execution)
+DROP TYPE IF EXISTS user_role CASCADE;
+DROP TYPE IF EXISTS order_status CASCADE;
+DROP TYPE IF EXISTS payment_status CASCADE;
+DROP TYPE IF EXISTS payment_method CASCADE;
+DROP TYPE IF EXISTS dispute_status CASCADE;
+DROP TYPE IF EXISTS payout_status CASCADE;
+DROP TYPE IF EXISTS message_type CASCADE;
+DROP TYPE IF EXISTS address_type CASCADE;
+
 CREATE TYPE user_role AS ENUM ('client', 'seller', 'admin');
 CREATE TYPE order_status AS ENUM ('pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'refunded');
 CREATE TYPE payment_status AS ENUM ('pending', 'paid', 'failed', 'refunded', 'partial');
@@ -41,6 +50,7 @@ $$ LANGUAGE plpgsql;
 -- ============================================
 -- TABLE: profiles (extends auth.users)
 -- ============================================
+DROP TABLE IF EXISTS profiles CASCADE;
 CREATE TABLE profiles (
   id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   email TEXT NOT NULL UNIQUE,
@@ -85,6 +95,7 @@ CREATE POLICY "Public profiles are viewable" ON profiles
 -- ============================================
 -- TABLE: shops
 -- ============================================
+DROP TABLE IF EXISTS shops CASCADE;
 CREATE TABLE shops (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   owner_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -136,6 +147,7 @@ CREATE POLICY "Admins can manage all shops" ON shops
 -- ============================================
 -- TABLE: categories
 -- ============================================
+DROP TABLE IF EXISTS categories CASCADE;
 CREATE TABLE categories (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   name TEXT NOT NULL,
@@ -170,6 +182,7 @@ CREATE POLICY "Admins can manage categories" ON categories
 -- ============================================
 -- TABLE: products
 -- ============================================
+DROP TABLE IF EXISTS products CASCADE;
 CREATE TABLE products (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
@@ -209,10 +222,20 @@ CREATE INDEX idx_products_is_featured ON products(is_featured);
 CREATE INDEX idx_products_slug ON products(slug);
 
 -- Full-text search vector
-ALTER TABLE products ADD COLUMN search_vector TSVECTOR
-  GENERATED ALWAYS AS (
-    TO_TSVECTOR('french', COALESCE(name, '') || ' ' || COALESCE(description, '') || ' ' || COALESCE(tags::TEXT, ''))
-  ) STORED;
+ALTER TABLE products ADD COLUMN search_vector TSVECTOR;
+
+CREATE OR REPLACE FUNCTION products_search_trigger()
+RETURNS TRIGGER AS $$
+BEGIN
+  NEW.search_vector :=
+    TO_TSVECTOR('french', COALESCE(NEW.name, '') || ' ' || COALESCE(NEW.description, '') || ' ' || COALESCE(NEW.tags::TEXT, ''));
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_products_search_vector
+  BEFORE INSERT OR UPDATE ON products
+  FOR EACH ROW EXECUTE FUNCTION products_search_trigger();
 
 CREATE INDEX idx_products_search_vector ON products USING GIN(search_vector);
 
@@ -238,6 +261,7 @@ CREATE POLICY "Admins can manage all products" ON products
 -- ============================================
 -- TABLE: product_variants
 -- ============================================
+DROP TABLE IF EXISTS product_variants CASCADE;
 CREATE TABLE product_variants (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   product_id UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
@@ -286,6 +310,7 @@ CREATE POLICY "Admins can manage all variants" ON product_variants
 -- ============================================
 -- TABLE: orders
 -- ============================================
+DROP TABLE IF EXISTS orders CASCADE;
 CREATE TABLE orders (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   order_number TEXT NOT NULL UNIQUE DEFAULT generate_order_number(),
@@ -348,6 +373,7 @@ CREATE POLICY "Admins can manage all orders" ON orders
 -- ============================================
 -- TABLE: order_items
 -- ============================================
+DROP TABLE IF EXISTS order_items CASCADE;
 CREATE TABLE order_items (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
@@ -385,6 +411,7 @@ CREATE POLICY "Admins can view all order items" ON order_items
 -- ============================================
 -- TABLE: reviews
 -- ============================================
+DROP TABLE IF EXISTS reviews CASCADE;
 CREATE TABLE reviews (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   product_id UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
@@ -459,6 +486,7 @@ CREATE POLICY "Admins can manage all reviews" ON reviews
 -- ============================================
 -- TABLE: conversations
 -- ============================================
+DROP TABLE IF EXISTS conversations CASCADE;
 CREATE TABLE conversations (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   client_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -498,6 +526,7 @@ CREATE POLICY "Admins can view all conversations" ON conversations
 -- ============================================
 -- TABLE: messages
 -- ============================================
+DROP TABLE IF EXISTS messages CASCADE;
 CREATE TABLE messages (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -552,6 +581,7 @@ CREATE POLICY "Admins can view all messages" ON messages
 -- ============================================
 -- TABLE: disputes
 -- ============================================
+DROP TABLE IF EXISTS disputes CASCADE;
 CREATE TABLE disputes (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
@@ -577,7 +607,7 @@ CREATE INDEX idx_disputes_seller_id ON disputes(seller_id);
 CREATE INDEX idx_disputes_status ON disputes(status);
 
 -- RLS Policies for disputes
-ALTER TABLE disputes ENABLE ROW LEVEL SECURITY.
+ALTER TABLE disputes ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "Parties can view dispute" ON disputes
   FOR SELECT USING (client_id = auth.uid() OR seller_id = auth.uid());
@@ -596,6 +626,7 @@ CREATE POLICY "Admins can manage all disputes" ON disputes
 -- ============================================
 -- TABLE: payouts
 -- ============================================
+DROP TABLE IF EXISTS payouts CASCADE;
 CREATE TABLE payouts (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
@@ -616,7 +647,7 @@ CREATE INDEX idx_payouts_shop_id ON payouts(shop_id);
 CREATE INDEX idx_payouts_status ON payouts(status);
 
 -- RLS Policies for payouts
-ALTER TABLE payouts ENABLE ROW LEVEL SECURITY.
+ALTER TABLE payouts ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "Shop owners can view own payouts" ON payouts
   FOR SELECT USING (
@@ -631,6 +662,7 @@ CREATE POLICY "Admins can manage all payouts" ON payouts
 -- ============================================
 -- TABLE: notifications
 -- ============================================
+DROP TABLE IF EXISTS notifications CASCADE;
 CREATE TABLE notifications (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -648,7 +680,7 @@ CREATE INDEX idx_notifications_is_read ON notifications(is_read);
 CREATE INDEX idx_notifications_created_at ON notifications(created_at DESC);
 
 -- RLS Policies for notifications
-ALTER TABLE notifications ENABLE ROW LEVEL SECURITY.
+ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "Users can view own notifications" ON notifications
   FOR SELECT USING (user_id = auth.uid());
@@ -667,6 +699,7 @@ CREATE POLICY "Admins can view all notifications" ON notifications
 -- ============================================
 -- TABLE: favorites
 -- ============================================
+DROP TABLE IF EXISTS favorites CASCADE;
 CREATE TABLE favorites (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   client_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -679,7 +712,7 @@ CREATE INDEX idx_favorites_client_id ON favorites(client_id);
 CREATE INDEX idx_favorites_product_id ON favorites(product_id);
 
 -- RLS Policies for favorites
-ALTER TABLE favorites ENABLE ROW LEVEL SECURITY.
+ALTER TABLE favorites ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "Users can manage own favorites" ON favorites
   FOR ALL USING (client_id = auth.uid());
@@ -687,6 +720,7 @@ CREATE POLICY "Users can manage own favorites" ON favorites
 -- ============================================
 -- TABLE: cart_items
 -- ============================================
+DROP TABLE IF EXISTS cart_items CASCADE;
 CREATE TABLE cart_items (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   client_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -705,7 +739,7 @@ CREATE TRIGGER update_cart_items_updated_at
 CREATE INDEX idx_cart_items_client_id ON cart_items(client_id);
 
 -- RLS Policies for cart_items
-ALTER TABLE cart_items ENABLE ROW LEVEL SECURITY.
+ALTER TABLE cart_items ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "Users can manage own cart" ON cart_items
   FOR ALL USING (client_id = auth.uid());
@@ -713,6 +747,7 @@ CREATE POLICY "Users can manage own cart" ON cart_items
 -- ============================================
 -- TABLE: addresses
 -- ============================================
+DROP TABLE IF EXISTS addresses CASCADE;
 CREATE TABLE addresses (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -738,7 +773,7 @@ CREATE TRIGGER update_addresses_updated_at
 CREATE INDEX idx_addresses_user_id ON addresses(user_id);
 
 -- RLS Policies for addresses
-ALTER TABLE addresses ENABLE ROW LEVEL SECURITY.
+ALTER TABLE addresses ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "Users can manage own addresses" ON addresses
   FOR ALL USING (user_id = auth.uid());
@@ -761,6 +796,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
+DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW EXECUTE FUNCTION handle_new_user();
@@ -847,7 +883,7 @@ ON CONFLICT (slug) DO NOTHING;
 -- ============================================
 -- VIEW: Shop with owner info (for public listings)
 -- ============================================
-CREATE VIEW public_shops AS
+CREATE OR REPLACE VIEW public_shops AS
 SELECT
   s.*,
   p.full_name AS owner_name,
@@ -859,7 +895,7 @@ WHERE s.is_active = TRUE;
 -- ============================================
 -- VIEW: Products with shop info (for public listings)
 -- ============================================
-CREATE VIEW public_products AS
+CREATE OR REPLACE VIEW public_products AS
 SELECT
   p.*,
   s.name AS shop_name,
